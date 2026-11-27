@@ -111,14 +111,54 @@ var app = builder.Build();
 // Demo users are still opt-in: Development by default, or SeedDemoUsers=true in the
 // environment (the live portfolio demo needs known credentials; audit rule stays
 // "never implicitly in production").
-using (var scope = app.Services.CreateScope())
+// On serverless DB hosts (Neon free tier) the database can be PAUSED at boot
+// (monthly quota exceeded, SqlState 53000). Crashing then would pin the previous
+// deploy and keep the API down even after the database resumes, so the API binds
+// its port and retries migrate+seed in the background; DB-backed endpoints error
+// until the retry succeeds, /health stays up, and the app self-heals on resume.
+var includeDemoUsers = app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("SeedDemoUsers");
+
+async Task MigrateAndSeedAsync(CancellationToken ct)
 {
+    using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     if (db.Database.IsRelational()) // integration tests swap in InMemory, which has no migrations
-        await db.Database.MigrateAsync();
-    await DbSeeder.SeedAsync(
-        db,
-        includeDemoUsers: app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("SeedDemoUsers"));
+        await db.Database.MigrateAsync(ct);
+    await DbSeeder.SeedAsync(db, includeDemoUsers: includeDemoUsers, ct);
+}
+
+try
+{
+    await MigrateAndSeedAsync(app.Lifetime.ApplicationStopping);
+}
+catch (Exception ex) when (ex is not OperationCanceledException)
+{
+    app.Logger.LogError(ex, "Database migrate+seed failed at startup; starting the API and retrying every 60s in the background");
+    _ = Task.Run(async () =>
+    {
+        while (!app.Lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(60), app.Lifetime.ApplicationStopping);
+            }
+            catch (OperationCanceledException)
+            {
+                break; // shutdown
+            }
+
+            try
+            {
+                await MigrateAndSeedAsync(app.Lifetime.ApplicationStopping);
+                app.Logger.LogInformation("Database migrate+seed succeeded on background retry");
+                break;
+            }
+            catch (Exception retryEx) when (retryEx is not OperationCanceledException)
+            {
+                app.Logger.LogWarning(retryEx, "Database migrate+seed retry failed; trying again in 60s");
+            }
+        }
+    }, app.Lifetime.ApplicationStopping);
 }
 
 // --- Pipeline (order matters: proxies first so scheme-based logic sees the truth) ---
