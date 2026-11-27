@@ -89,8 +89,15 @@ public static class ServiceCollectionExtensions
         // Brevo HTTPS API — Render free tier blocks outbound SMTP (25/465/587).
         services.AddScoped<IEmailService, BrevoEmailService>();
         services.AddScoped<IDomainEventDispatcher, DomainEventDispatcher>(); // scoped: handlers are scoped
-        services.AddHostedService<BackgroundJobs.OutboxProcessorJob>();
-        services.AddHostedService<BackgroundJobs.SlaCheckerJob>();
+        // Safety valve for serverless DB hosts (Neon free tier): the workers poll
+        // Postgres on a timer, which keeps the compute from scaling to zero and
+        // burns the monthly allowance. Set BackgroundJobs:Enabled=false (or long
+        // poll intervals) in the host environment when that matters.
+        if (!string.Equals(configuration["BackgroundJobs:Enabled"], "false", StringComparison.OrdinalIgnoreCase))
+        {
+            services.AddHostedService<BackgroundJobs.OutboxProcessorJob>();
+            services.AddHostedService<BackgroundJobs.SlaCheckerJob>();
+        }
 
         return services;
     }

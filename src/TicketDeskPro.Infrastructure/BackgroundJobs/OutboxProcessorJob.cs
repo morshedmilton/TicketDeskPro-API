@@ -11,17 +11,21 @@ using TicketDeskPro.Domain.Interfaces;
 namespace TicketDeskPro.Infrastructure.BackgroundJobs;
 
 /// <summary>
-/// Outbox pattern worker (FRD §7.4): every 10 seconds pick due Pending rows and
-/// send them via SMTP. Failures retry with exponential backoff (2^attempts minutes,
+/// Outbox pattern worker (FRD §7.4): periodically pick due Pending rows and
+/// send them via the email API. Failures retry with exponential backoff (2^attempts minutes,
 /// capped) until MaxAttempts, then park as Failed. Old rows are pruned per the
 /// DB design retention rules (sent 7d, failed 30d).
+/// Poll interval defaults to 10s; override with BackgroundJobs:OutboxPollSeconds
+/// (min 5s). Long intervals matter on serverless DB hosts (e.g. Neon free tier),
+/// where frequent polling prevents the compute from scaling to zero.
 /// </summary>
 public class OutboxProcessorJob : BackgroundService
 {
-    public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(10);
     public const int BatchSize = 50;
     public const int MaxAttempts = 3;
 
+    private readonly TimeSpan _pollInterval;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
     private readonly ILogger<OutboxProcessorJob> _logger;
@@ -31,11 +35,16 @@ public class OutboxProcessorJob : BackgroundService
         _scopeFactory = scopeFactory;
         _configuration = configuration;
         _logger = logger;
+
+        var seconds = (int)DefaultPollInterval.TotalSeconds;
+        if (int.TryParse(configuration["BackgroundJobs:OutboxPollSeconds"], out var parsed) && parsed >= 5)
+            seconds = parsed;
+        _pollInterval = TimeSpan.FromSeconds(seconds);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Outbox processor started (every {Seconds}s, batch {Batch})", PollInterval.TotalSeconds, BatchSize);
+        _logger.LogInformation("Outbox processor started (every {Seconds}s, batch {Batch})", _pollInterval.TotalSeconds, BatchSize);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -50,7 +59,7 @@ public class OutboxProcessorJob : BackgroundService
 
             try
             {
-                await Task.Delay(PollInterval, stoppingToken);
+                await Task.Delay(_pollInterval, stoppingToken);
             }
             catch (OperationCanceledException)
             {

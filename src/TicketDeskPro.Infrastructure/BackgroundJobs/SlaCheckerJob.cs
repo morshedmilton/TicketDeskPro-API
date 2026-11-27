@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -9,30 +10,39 @@ using TicketDeskPro.Domain.Interfaces;
 namespace TicketDeskPro.Infrastructure.BackgroundJobs;
 
 /// <summary>
-/// SLA watchdog (PRD US-5.02/5.03, BR-015/018/034/035). Every 60 seconds:
+/// SLA watchdog (PRD US-5.02/5.03, BR-015/018/034/035). Each pass:
 ///  1. 75%-elapsed first-response warning → one-time email to the assigned agent (BR-035)
 ///  2. First-response breach → flag + priority escalation + breach record + alerts
 ///  3. Resolution breach → same (skips tickets still paused on the customer)
 ///  4. Auto-close tickets Resolved for over 48h (BR-018)
+/// Poll interval defaults to 60s; override with BackgroundJobs:SlaPollSeconds
+/// (min 5s). Long intervals matter on serverless DB hosts (e.g. Neon free tier),
+/// where frequent polling prevents the compute from scaling to zero.
 /// </summary>
 public class SlaCheckerJob : BackgroundService
 {
-    public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(60);
     public const int BatchSize = 100;
     public const double WarningRatio = 0.75;
 
+    private readonly TimeSpan _pollInterval;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SlaCheckerJob> _logger;
 
-    public SlaCheckerJob(IServiceScopeFactory scopeFactory, ILogger<SlaCheckerJob> logger)
+    public SlaCheckerJob(IServiceScopeFactory scopeFactory, IConfiguration configuration, ILogger<SlaCheckerJob> logger)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+
+        var seconds = (int)DefaultPollInterval.TotalSeconds;
+        if (int.TryParse(configuration["BackgroundJobs:SlaPollSeconds"], out var parsed) && parsed >= 5)
+            seconds = parsed;
+        _pollInterval = TimeSpan.FromSeconds(seconds);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("SLA checker started (every {Seconds}s)", PollInterval.TotalSeconds);
+        _logger.LogInformation("SLA checker started (every {Seconds}s)", _pollInterval.TotalSeconds);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -47,7 +57,7 @@ public class SlaCheckerJob : BackgroundService
 
             try
             {
-                await Task.Delay(PollInterval, stoppingToken);
+                await Task.Delay(_pollInterval, stoppingToken);
             }
             catch (OperationCanceledException)
             {
