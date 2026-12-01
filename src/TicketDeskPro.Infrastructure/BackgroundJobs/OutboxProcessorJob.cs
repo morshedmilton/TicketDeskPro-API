@@ -30,13 +30,18 @@ public class OutboxProcessorJob : BackgroundService
     private readonly IConfiguration _configuration;
     private readonly ILogger<OutboxProcessorJob> _logger;
 
-    public OutboxProcessorJob(IServiceScopeFactory scopeFactory, IConfiguration configuration, ILogger<OutboxProcessorJob> logger)
+    public OutboxProcessorJob(IServiceScopeFactory scopeFactory, IConfiguration configuration, IHostEnvironment environment, ILogger<OutboxProcessorJob> logger)
     {
         _scopeFactory = scopeFactory;
         _configuration = configuration;
         _logger = logger;
 
-        var seconds = (int)DefaultPollInterval.TotalSeconds;
+        // Production defaults to a slow poll (600s) so a missing/mis-set
+        // BackgroundJobs:OutboxPollSeconds can never keep a serverless DB
+        // (Neon free tier) awake 24/7 and burn the monthly CU quota — the
+        // exact pause that once crashed startup. Dev/test keep the fast 10s
+        // default for feedback. An explicit env value still wins.
+        var seconds = environment.IsProduction() ? 600 : (int)DefaultPollInterval.TotalSeconds;
         if (int.TryParse(configuration["BackgroundJobs:OutboxPollSeconds"], out var parsed) && parsed >= 5)
             seconds = parsed;
         _pollInterval = TimeSpan.FromSeconds(seconds);

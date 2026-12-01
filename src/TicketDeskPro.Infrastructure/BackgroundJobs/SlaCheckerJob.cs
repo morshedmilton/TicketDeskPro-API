@@ -29,12 +29,16 @@ public class SlaCheckerJob : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SlaCheckerJob> _logger;
 
-    public SlaCheckerJob(IServiceScopeFactory scopeFactory, IConfiguration configuration, ILogger<SlaCheckerJob> logger)
+    public SlaCheckerJob(IServiceScopeFactory scopeFactory, IConfiguration configuration, IHostEnvironment environment, ILogger<SlaCheckerJob> logger)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
 
-        var seconds = (int)DefaultPollInterval.TotalSeconds;
+        // Production defaults to a slow poll (600s) so a missing/mis-set
+        // BackgroundJobs:SlaPollSeconds can never keep a serverless DB
+        // (Neon free tier) awake 24/7 and burn the monthly CU quota. Dev/test
+        // keep the fast 60s default. An explicit env value still wins.
+        var seconds = environment.IsProduction() ? 600 : (int)DefaultPollInterval.TotalSeconds;
         if (int.TryParse(configuration["BackgroundJobs:SlaPollSeconds"], out var parsed) && parsed >= 5)
             seconds = parsed;
         _pollInterval = TimeSpan.FromSeconds(seconds);
