@@ -26,6 +26,7 @@ public class SlaCheckerJob : BackgroundService
     public const double WarningRatio = 0.75;
 
     private readonly TimeSpan _pollInterval;
+    private readonly bool _floorApplied;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SlaCheckerJob> _logger;
 
@@ -34,19 +35,21 @@ public class SlaCheckerJob : BackgroundService
         _scopeFactory = scopeFactory;
         _logger = logger;
 
-        // Production defaults to a slow poll (600s) so a missing/mis-set
-        // BackgroundJobs:SlaPollSeconds can never keep a serverless DB
-        // (Neon free tier) awake 24/7 and burn the monthly CU quota. Dev/test
-        // keep the fast 60s default. An explicit env value still wins.
-        var seconds = environment.IsProduction() ? 600 : (int)DefaultPollInterval.TotalSeconds;
+        // Production enforces a >= 900s floor so a serverless DB (Neon free tier)
+        // is never kept awake 24/7 by polling and burning the monthly CU quota.
+        // An env value above 900 is still honored; dev/test keep the fast 60s default.
+        var isProduction = environment.IsProduction();
+        var configured = (int)DefaultPollInterval.TotalSeconds;
         if (int.TryParse(configuration["BackgroundJobs:SlaPollSeconds"], out var parsed) && parsed >= 5)
-            seconds = parsed;
-        _pollInterval = TimeSpan.FromSeconds(seconds);
+            configured = parsed;
+        var effective = PollIntervalResolver.ResolveSeconds(configured, isProduction);
+        _floorApplied = isProduction && effective > configured;
+        _pollInterval = TimeSpan.FromSeconds(effective);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("SLA checker started (every {Seconds}s)", _pollInterval.TotalSeconds);
+        _logger.LogInformation("SLA poll effective={Seconds}s{Floor}", _pollInterval.TotalSeconds, _floorApplied ? " (prod floor 900s)" : string.Empty);
 
         while (!stoppingToken.IsCancellationRequested)
         {

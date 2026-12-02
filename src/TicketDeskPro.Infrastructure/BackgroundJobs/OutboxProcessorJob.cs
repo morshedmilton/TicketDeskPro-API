@@ -26,6 +26,7 @@ public class OutboxProcessorJob : BackgroundService
     public const int MaxAttempts = 3;
 
     private readonly TimeSpan _pollInterval;
+    private readonly bool _floorApplied;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
     private readonly ILogger<OutboxProcessorJob> _logger;
@@ -36,20 +37,21 @@ public class OutboxProcessorJob : BackgroundService
         _configuration = configuration;
         _logger = logger;
 
-        // Production defaults to a slow poll (600s) so a missing/mis-set
-        // BackgroundJobs:OutboxPollSeconds can never keep a serverless DB
-        // (Neon free tier) awake 24/7 and burn the monthly CU quota — the
-        // exact pause that once crashed startup. Dev/test keep the fast 10s
-        // default for feedback. An explicit env value still wins.
-        var seconds = environment.IsProduction() ? 600 : (int)DefaultPollInterval.TotalSeconds;
+        // Production enforces a >= 900s floor so a serverless DB (Neon free tier)
+        // is never kept awake 24/7 by polling and burning the monthly CU quota.
+        // An env value above 900 is still honored; dev/test keep the fast 10s default.
+        var isProduction = environment.IsProduction();
+        var configured = (int)DefaultPollInterval.TotalSeconds;
         if (int.TryParse(configuration["BackgroundJobs:OutboxPollSeconds"], out var parsed) && parsed >= 5)
-            seconds = parsed;
-        _pollInterval = TimeSpan.FromSeconds(seconds);
+            configured = parsed;
+        var effective = PollIntervalResolver.ResolveSeconds(configured, isProduction);
+        _floorApplied = isProduction && effective > configured;
+        _pollInterval = TimeSpan.FromSeconds(effective);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Outbox processor started (every {Seconds}s, batch {Batch})", _pollInterval.TotalSeconds, BatchSize);
+        _logger.LogInformation("Outbox poll effective={Seconds}s{Floor} (batch {Batch})", _pollInterval.TotalSeconds, _floorApplied ? " (prod floor 900s)" : string.Empty, BatchSize);
 
         while (!stoppingToken.IsCancellationRequested)
         {
