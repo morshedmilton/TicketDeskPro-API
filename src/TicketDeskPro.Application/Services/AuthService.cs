@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using System.Text;
 using FluentValidation;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using TicketDeskPro.Application.DTOs.Auth;
 using TicketDeskPro.Application.Extensions;
@@ -25,56 +27,71 @@ public class AuthService : IAuthService
     private readonly IRoleRepository _roles;
     private readonly IRefreshTokenRepository _refreshTokens;
     private readonly ILoginAttemptRepository _loginAttempts;
-    private readonly IEmailOutboxRepository _outbox;
+    private readonly IEmailVerificationCodeRepository _otpCodes;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPasswordHasher _passwordHasher;
     private readonly ITokenService _tokenService;
     private readonly ILoginRateLimiter _rateLimiter;
     private readonly ICurrentUserService _currentUser;
+    private readonly IEmailService _email;
+    private readonly bool _isDevelopment;
+    private readonly bool _seedDemoUsers;
     private readonly IValidator<RegisterRequest> _registerValidator;
     private readonly IValidator<LoginRequest> _loginValidator;
     private readonly IValidator<UpdateProfileRequest> _updateProfileValidator;
-    private readonly IValidator<ResetPasswordRequest> _resetPasswordValidator;
     private readonly IValidator<ForgotPasswordRequest> _forgotPasswordValidator;
+    private readonly IValidator<VerifyOtpRequest> _verifyOtpValidator;
+    private readonly IValidator<ResendOtpRequest> _resendOtpValidator;
+    private readonly IValidator<ResetPasswordOtpRequest> _resetPasswordOtpValidator;
     private readonly JwtSettings _jwt;
-    private readonly string _frontendUrl;
 
     public AuthService(
         IUserRepository users,
         IRoleRepository roles,
         IRefreshTokenRepository refreshTokens,
         ILoginAttemptRepository loginAttempts,
-        IEmailOutboxRepository outbox,
+        IEmailVerificationCodeRepository otpCodes,
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
         ITokenService tokenService,
         ILoginRateLimiter rateLimiter,
         ICurrentUserService currentUser,
+        IEmailService email,
+        IConfiguration configuration,
         IValidator<RegisterRequest> registerValidator,
         IValidator<LoginRequest> loginValidator,
         IValidator<UpdateProfileRequest> updateProfileValidator,
-        IValidator<ResetPasswordRequest> resetPasswordValidator,
         IValidator<ForgotPasswordRequest> forgotPasswordValidator,
-        IOptions<JwtSettings> jwt,
-        string frontendUrl)
+        IValidator<VerifyOtpRequest> verifyOtpValidator,
+        IValidator<ResendOtpRequest> resendOtpValidator,
+        IValidator<ResetPasswordOtpRequest> resetPasswordOtpValidator,
+        IOptions<JwtSettings> jwt)
     {
         _users = users;
         _roles = roles;
         _refreshTokens = refreshTokens;
         _loginAttempts = loginAttempts;
-        _outbox = outbox;
+        _otpCodes = otpCodes;
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _tokenService = tokenService;
         _rateLimiter = rateLimiter;
         _currentUser = currentUser;
+        _email = email;
+        var environmentName = configuration["HostEnvironment"]
+            ?? configuration["ASPNETCORE_ENVIRONMENT"]
+            ?? configuration["DOTNET_ENVIRONMENT"];
+        _isDevelopment = string.Equals(environmentName, "Development", StringComparison.OrdinalIgnoreCase);
+        _seedDemoUsers = _isDevelopment ||
+                         string.Equals(configuration["SeedDemoUsers"], "true", StringComparison.OrdinalIgnoreCase);
         _registerValidator = registerValidator;
         _loginValidator = loginValidator;
         _updateProfileValidator = updateProfileValidator;
-        _resetPasswordValidator = resetPasswordValidator;
         _forgotPasswordValidator = forgotPasswordValidator;
+        _verifyOtpValidator = verifyOtpValidator;
+        _resendOtpValidator = resendOtpValidator;
+        _resetPasswordOtpValidator = resetPasswordOtpValidator;
         _jwt = jwt.Value;
-        _frontendUrl = frontendUrl;
         _dummyPasswordHash = passwordHasher.Hash(Guid.NewGuid().ToString());
     }
 
@@ -99,6 +116,10 @@ public class AuthService : IAuthService
         var customerRole = await _roles.GetByNameAsync(AppRoles.Customer, ct)
             ?? throw new InvalidOperationException("Customer role is missing — seed data must run before registration.");
 
+        // Demo bypass: seeded demo accounts skip email verification so the portfolio demo
+        // stays frictionless. Real production users always go through OTP.
+        var demoBypass = IsDemoBypass(email);
+
         var user = new User
         {
             Email = email,
@@ -106,14 +127,19 @@ public class AuthService : IAuthService
             FirstName = request.FirstName.Trim(),
             LastName = request.LastName.Trim(),
             Phone = request.Phone,
-            IsActive = true
+            IsActive = true,
+            EmailVerified = demoBypass
         };
         user.UserRoles.Add(new UserRole { User = user, Role = customerRole });
 
         await _users.AddAsync(user, ct);
         await _unitOfWork.SaveChangesAsync(ct);
 
-        return new RegisterResponse(user.Id, "Registration successful.");
+        if (demoBypass)
+            return new RegisterResponse(user.Id, "Registration successful.");
+
+        await IssueAndSendOtpAsync(user, ct);
+        return new RegisterResponse(user.Id, "OTP sent to email");
     }
 
     public async Task<AuthResponse> LoginAsync(LoginRequest request, string ipAddress, CancellationToken ct = default)
@@ -141,6 +167,13 @@ public class AuthService : IAuthService
         {
             await RecordAttemptAsync(email, ipAddress, success: false, ct);
             throw new ForbiddenException(ErrorCodes.UserLocked, "This account has been deactivated.");
+        }
+
+        // Unverified accounts cannot log in until they confirm their emailed code.
+        if (!user.EmailVerified && !IsDemoBypass(email))
+        {
+            await RecordAttemptAsync(email, ipAddress, success: false, ct);
+            throw new ForbiddenException(ErrorCodes.EmailNotVerified, "Please verify your email.");
         }
 
         await ThrowIfLockedAsync(email, ct);
@@ -232,41 +265,56 @@ public class AuthService : IAuthService
         var email = NormalizeEmail(request.Email);
         var user = await _users.GetByEmailWithRolesAsync(email, ct);
 
-        if (user is not null)
-        {
-            var rawToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-
-            user.PasswordResetTokenHash = _tokenService.HashToken(rawToken);
-            user.PasswordResetTokenExpiresAt = DateTime.UtcNow.AddHours(1); // BR-006
-
-            // Written to the outbox in the same transaction; the worker sends it (Phase 4).
-            await _outbox.AddAsync(new EmailOutbox
-            {
-                ToEmail = user.Email,
-                Subject = "Reset your TicketDesk password",
-                Body = $"Reset your password within 1 hour: {_frontendUrl}/reset-password?token={rawToken}"
-            }, ct);
-
-            await _unitOfWork.SaveChangesAsync(ct);
-        }
-
-        // Always the same response — never reveal whether the email exists.
+        // Issue an OTP (not a link) synchronously so a 10-minute code is not delayed by the
+        // 900s outbox floor. Always the same response — never reveal whether the email exists.
+        if (user is not null && !user.IsDeleted)
+            await IssueAndSendOtpAsync(user, ct);
     }
 
-    public async Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default)
+    public async Task<VerifyOtpResponse> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken ct = default)
     {
-        await _resetPasswordValidator.EnsureValidAsync(request, ct);
+        await _verifyOtpValidator.EnsureValidAsync(request, ct);
 
-        var hash = _tokenService.HashToken(request.Token);
-        var user = await _users.GetByPasswordResetHashAsync(hash, ct);
+        var user = await _users.GetByIdWithRolesAsync(request.UserId, ct)
+            ?? throw InvalidCode();
 
-        if (user is null || user.PasswordResetTokenExpiresAt is null || user.PasswordResetTokenExpiresAt <= DateTime.UtcNow)
-            throw new ValidationException("One or more validation errors occurred.",
-                [new ValidationFailure("token", "Password reset link is invalid or has expired.")]);
+        await ValidateCodeAsync(user, request.Code, ct);
+        user.EmailVerified = true;
+        await _unitOfWork.SaveChangesAsync(ct);
+
+        return new VerifyOtpResponse(true);
+    }
+
+    public async Task ResendOtpAsync(ResendOtpRequest request, CancellationToken ct = default)
+    {
+        await _resendOtpValidator.EnsureValidAsync(request, ct);
+
+        var user = await _users.GetByIdWithRolesAsync(request.UserId, ct)
+            ?? throw new NotFoundException(ErrorCodes.UserNotFound, "The requested user was not found.");
+
+        var latest = await _otpCodes.GetLatestActiveAsync(user.Id, DateTime.UtcNow, ct);
+        if (latest is not null &&
+            (DateTime.UtcNow - latest.LastSentAt).TotalSeconds < OtpCodes.ResendCooldownSeconds)
+            throw new RateLimitedException(ErrorCodes.AuthRateLimited,
+                "Please wait a minute before requesting another code.");
+
+        await IssueAndSendOtpAsync(user, ct);
+    }
+
+    public async Task ResetPasswordOtpAsync(ResetPasswordOtpRequest request, CancellationToken ct = default)
+    {
+        await _resetPasswordOtpValidator.EnsureValidAsync(request, ct);
+
+        // Keyed by email (not userId) so forgot-password never reveals whether an account exists.
+        var email = NormalizeEmail(request.Email);
+        var user = await _users.GetByEmailWithRolesAsync(email, ct);
+        if (user is null || user.IsDeleted)
+            throw InvalidCode();
+
+        await ValidateCodeAsync(user, request.Code, ct);
 
         user.PasswordHash = _passwordHasher.Hash(request.NewPassword);
-        user.PasswordResetTokenHash = null;
-        user.PasswordResetTokenExpiresAt = null;
+        user.EmailVerified = true;
 
         // Changing the password invalidates every active session (BR security baseline).
         var activeTokens = await _refreshTokens.GetActiveByUserAsync(user.Id, ct);
@@ -296,7 +344,75 @@ public class AuthService : IAuthService
         return ToProfile(user);
     }
 
-    // ---- helpers ----
+    // ---- OTP helpers ----
+
+    private bool IsDemoBypass(string normalizedEmail) =>
+        _seedDemoUsers && normalizedEmail.EndsWith("@ticketdesk.dev", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<EmailVerificationCode> ValidateCodeAsync(User user, string rawCode, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var record = await _otpCodes.GetLatestActiveAsync(user.Id, now, ct);
+        if (record is null)
+            throw InvalidCode();
+        if (record.Attempts >= OtpCodes.MaxAttempts)
+            throw new ValidationException("One or more validation errors occurred.",
+                [new ValidationFailure("code", "Too many attempts. Request a new code.")]);
+
+        if (!CodesMatch(record.CodeHash, rawCode.Trim()))
+        {
+            record.Attempts++;
+            await _unitOfWork.SaveChangesAsync(ct);
+            throw InvalidCode();
+        }
+
+        record.VerifiedAt = now;
+        return record;
+    }
+
+    private async Task IssueAndSendOtpAsync(User user, CancellationToken ct)
+    {
+        await _otpCodes.InvalidateActiveAsync(user.Id, ct);
+
+        var code = OtpCodes.Generate();
+        var now = DateTime.UtcNow;
+        await _otpCodes.AddAsync(new EmailVerificationCode
+        {
+            UserId = user.Id,
+            CodeHash = OtpCodes.Hash(code),
+            ExpiresAt = now.AddMinutes(OtpCodes.ExpiryMinutes),
+            LastSentAt = now
+        }, ct);
+        await _unitOfWork.SaveChangesAsync(ct);
+
+        // Dev-only visibility; production NEVER logs the code.
+        if (_isDevelopment)
+            Console.WriteLine($"[dev] OTP for {user.Email}: {code}");
+
+        try
+        {
+            await _email.SendAsync(user.Email, $"Your code: {code}",
+                $"Your TicketDesk verification code is <b>{code}</b>. It is valid for {OtpCodes.ExpiryMinutes} minutes. Do not share this code.",
+                ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[warn] OTP email send failed for {user.Id}: {ex.Message}");
+        }
+    }
+
+    private static ValidationException InvalidCode() =>
+        new("One or more validation errors occurred.",
+            [new ValidationFailure("code", "Invalid or expired verification code.")]);
+
+    private static bool CodesMatch(string storedHash, string rawCode)
+    {
+        var expected = Encoding.UTF8.GetBytes(storedHash);
+        var actual = Encoding.UTF8.GetBytes(OtpCodes.Hash(rawCode));
+        return expected.Length == actual.Length && CryptographicOperations.FixedTimeEquals(expected, actual);
+    }
+
+    // ---- token + lockout helpers ----
 
     private async Task<AuthResponse> IssueTokensAsync(User user, string ipAddress, Guid? familyId, CancellationToken ct)
     {

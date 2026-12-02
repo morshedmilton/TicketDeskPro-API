@@ -60,6 +60,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IRefreshTokenRepository, EfRefreshTokenRepository>();
         services.AddScoped<ILoginAttemptRepository, EfLoginAttemptRepository>();
         services.AddScoped<IEmailOutboxRepository, EfEmailOutboxRepository>();
+        services.AddScoped<IEmailVerificationCodeRepository, EfEmailVerificationCodeRepository>();
         services.AddScoped<ITicketRepository, EfTicketRepository>();
         services.AddScoped<ITicketMessageRepository, EfTicketMessageRepository>();
         services.AddScoped<ITicketAttachmentRepository, EfTicketAttachmentRepository>();

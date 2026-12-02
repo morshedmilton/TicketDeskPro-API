@@ -44,11 +44,29 @@ public class ForgotPasswordRequestValidator : AbstractValidator<ForgotPasswordRe
     }
 }
 
-public class ResetPasswordRequestValidator : AbstractValidator<ResetPasswordRequest>
+public class VerifyOtpRequestValidator : AbstractValidator<VerifyOtpRequest>
 {
-    public ResetPasswordRequestValidator()
+    public VerifyOtpRequestValidator()
     {
-        RuleFor(x => x.Token).NotEmpty();
+        RuleFor(x => x.UserId).NotEmpty();
+        RuleFor(x => x.Code).NotEmpty().Matches("^\\d{6}$").WithMessage("Enter the 6-digit code.");
+    }
+}
+
+public class ResendOtpRequestValidator : AbstractValidator<ResendOtpRequest>
+{
+    public ResendOtpRequestValidator()
+    {
+        RuleFor(x => x.UserId).NotEmpty();
+    }
+}
+
+public class ResetPasswordOtpRequestValidator : AbstractValidator<ResetPasswordOtpRequest>
+{
+    public ResetPasswordOtpRequestValidator()
+    {
+        RuleFor(x => x.Email).NotEmpty().EmailAddress();
+        RuleFor(x => x.Code).NotEmpty().Matches("^\\d{6}$").WithMessage("Enter the 6-digit code.");
         RuleFor(x => x.NewPassword).NotEmpty().Must(PasswordRule.IsValid).WithMessage(PasswordRule.Message);
     }
 }

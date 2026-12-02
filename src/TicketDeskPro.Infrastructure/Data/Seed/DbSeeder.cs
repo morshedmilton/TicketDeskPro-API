@@ -75,7 +75,8 @@ public static class DbSeeder
                 FirstName = firstName,
                 LastName = lastName,
                 PasswordHash = passwordHash,
-                IsActive = true
+                IsActive = true,
+                EmailVerified = true // demo users are pre-verified (no OTP)
             };
             user.UserRoles.Add(new UserRole { UserId = id, RoleId = roleIdByName[roleName] });
             db.Add(user);

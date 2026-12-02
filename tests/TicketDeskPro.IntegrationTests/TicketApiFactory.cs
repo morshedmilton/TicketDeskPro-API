@@ -23,6 +23,7 @@ public class TicketApiFactory : WebApplicationFactory<Program>
 {
     private readonly string _dbName = $"it-{Guid.NewGuid()}";
     public string StorageRoot { get; } = Path.Combine(Path.GetTempPath(), $"tdp-it-{Guid.NewGuid():N}");
+    public CapturingEmailService EmailCapture { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -58,6 +59,10 @@ public class TicketApiFactory : WebApplicationFactory<Program>
             // Always local disk in tests, even if the machine has Cloudinary__* env vars.
             services.RemoveAll(typeof(IFileStorageService));
             services.AddScoped<IFileStorageService, LocalFileStorageService>();
+
+            // Capture OTP emails instead of hitting Brevo; tests read the code from EmailCapture.
+            services.RemoveAll(typeof(IEmailService));
+            services.AddSingleton<IEmailService>(EmailCapture);
         });
 
         builder.UseSetting("Storage:RootPath", StorageRoot);
@@ -94,4 +99,20 @@ public class NoOpRateLimiter : ILoginRateLimiter
 {
     public Task CheckAndRecordAsync(string ipAddress, string email, CancellationToken ct = default) => Task.CompletedTask;
     public Task ResetAsync(string ipAddress, string email, CancellationToken ct = default) => Task.CompletedTask;
+}
+
+/// <summary>Captures outgoing emails in-process so integration tests can read the OTP code.</summary>
+public class CapturingEmailService : IEmailService
+{
+    private readonly List<(string To, string Code)> _sent = new();
+
+    public Task SendAsync(string toEmail, string subject, string htmlBody, CancellationToken ct = default)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(subject + " " + htmlBody, @"\b(\d{6})\b");
+        _sent.Add((toEmail, match.Success ? match.Groups[1].Value : string.Empty));
+        return Task.CompletedTask;
+    }
+
+    public string? LastCodeFor(string email) =>
+        _sent.Where(s => s.To == email).Select(s => s.Code).LastOrDefault();
 }

@@ -8,6 +8,7 @@ public static class ErrorCodes
     public const string InvalidTokenState = "AUTH_003";
     public const string MissingPermission = "AUTH_004";
     public const string UserLocked = "AUTH_005";
+    public const string EmailNotVerified = "AUTH_006";
     public const string TicketNotFound = "RES_001";
     public const string UserNotFound = "RES_002";
     public const string CategoryNotFound = "RES_003";

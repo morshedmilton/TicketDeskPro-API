@@ -222,3 +222,28 @@ public class EfEmailOutboxRepository : IEmailOutboxRepository
             .Take(limit)
             .ToListAsync(ct);
 }
+
+public class EfEmailVerificationCodeRepository : IEmailVerificationCodeRepository
+{
+    private readonly AppDbContext _db;
+    public EfEmailVerificationCodeRepository(AppDbContext db) => _db = db;
+
+    public async Task AddAsync(EmailVerificationCode code, CancellationToken ct = default) =>
+        await _db.EmailVerificationCodes.AddAsync(code, ct);
+
+    public Task<EmailVerificationCode?> GetLatestActiveAsync(Guid userId, DateTime nowUtc, CancellationToken ct = default) =>
+        _db.EmailVerificationCodes
+            .Where(c => c.UserId == userId && c.VerifiedAt == null && c.ExpiresAt > nowUtc)
+            .OrderByDescending(c => c.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+    public async Task InvalidateActiveAsync(Guid userId, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var active = await _db.EmailVerificationCodes
+            .Where(c => c.UserId == userId && c.VerifiedAt == null && c.ExpiresAt > now)
+            .ToListAsync(ct);
+        foreach (var code in active)
+            code.ExpiresAt = now;
+    }
+}

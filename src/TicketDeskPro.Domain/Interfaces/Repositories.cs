@@ -91,6 +91,18 @@ public interface IEmailOutboxRepository
     Task<IReadOnlyList<EmailOutbox>> GetDuePendingAsync(DateTime now, int limit, CancellationToken ct = default);
 }
 
+/// <summary>One-time email verification codes (hash-only storage).</summary>
+public interface IEmailVerificationCodeRepository
+{
+    Task AddAsync(EmailVerificationCode code, CancellationToken ct = default);
+
+    /// <summary>The newest still-active (unverified, unexpired) code for a user, or null.</summary>
+    Task<EmailVerificationCode?> GetLatestActiveAsync(Guid userId, DateTime nowUtc, CancellationToken ct = default);
+
+    /// <summary>Expires any currently-active codes for a user (called before issuing a new one).</summary>
+    Task InvalidateActiveAsync(Guid userId, CancellationToken ct = default);
+}
+
 /// <summary>Cursor page of tickets plus the cursor for the next page (null = no more).</summary>
 public record TicketPage(IReadOnlyList<Ticket> Items, string? NextCursor, bool HasMore);
 

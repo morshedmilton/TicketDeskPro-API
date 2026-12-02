@@ -9,7 +9,9 @@ public interface IAuthService
     Task<AuthResponse> RefreshAsync(string refreshToken, string ipAddress, CancellationToken ct = default);
     Task RevokeAsync(string refreshToken, CancellationToken ct = default);
     Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default);
-    Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default);
+    Task<VerifyOtpResponse> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken ct = default);
+    Task ResendOtpAsync(ResendOtpRequest request, CancellationToken ct = default);
+    Task ResetPasswordOtpAsync(ResetPasswordOtpRequest request, CancellationToken ct = default);
     Task<UserProfileResponse> GetMeAsync(CancellationToken ct = default);
     Task<UserProfileResponse> UpdateMeAsync(UpdateProfileRequest request, CancellationToken ct = default);
 }

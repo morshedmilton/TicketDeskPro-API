@@ -44,6 +44,7 @@ public class AppDbContext : DbContext
     // Audit & Infrastructure
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<EmailOutbox> EmailOutbox => Set<EmailOutbox>();
+    public DbSet<EmailVerificationCode> EmailVerificationCodes => Set<EmailVerificationCode>();
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
 
@@ -165,6 +166,16 @@ public class AppDbContext : DbContext
             builder.HasIndex(u => u.Email).IsUnique()
                 .HasDatabaseName("ux_users_email_live")
                 .HasFilter("\"IsDeleted\" = FALSE");
+        });
+
+        modelBuilder.Entity<EmailVerificationCode>(builder =>
+        {
+            builder.Property(c => c.CodeHash).HasMaxLength(128).IsRequired();
+            builder.HasIndex(c => c.UserId);
+            builder.HasOne(c => c.User)
+                .WithMany()
+                .HasForeignKey(c => c.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Role>(builder =>

@@ -17,26 +17,27 @@ public static class DependencyInjection
     {
         services.AddValidatorsFromAssemblyContaining<RegisterRequestValidator>();
 
-        var frontendUrl = configuration["FRONTEND_URL"] ?? "http://localhost:3000";
-
         services.AddScoped<IAuthService>(sp => new AuthService(
             sp.GetRequiredService<IUserRepository>(),
             sp.GetRequiredService<IRoleRepository>(),
             sp.GetRequiredService<IRefreshTokenRepository>(),
             sp.GetRequiredService<ILoginAttemptRepository>(),
-            sp.GetRequiredService<IEmailOutboxRepository>(),
+            sp.GetRequiredService<IEmailVerificationCodeRepository>(),
             sp.GetRequiredService<IUnitOfWork>(),
             sp.GetRequiredService<IPasswordHasher>(),
             sp.GetRequiredService<ITokenService>(),
             sp.GetRequiredService<ILoginRateLimiter>(),
             sp.GetRequiredService<ICurrentUserService>(),
+            sp.GetRequiredService<IEmailService>(),
+            configuration,
             sp.GetRequiredService<IValidator<RegisterRequest>>(),
             sp.GetRequiredService<IValidator<LoginRequest>>(),
             sp.GetRequiredService<IValidator<UpdateProfileRequest>>(),
-            sp.GetRequiredService<IValidator<ResetPasswordRequest>>(),
             sp.GetRequiredService<IValidator<ForgotPasswordRequest>>(),
-            sp.GetRequiredService<IOptions<JwtSettings>>(),
-            frontendUrl));
+            sp.GetRequiredService<IValidator<VerifyOtpRequest>>(),
+            sp.GetRequiredService<IValidator<ResendOtpRequest>>(),
+            sp.GetRequiredService<IValidator<ResetPasswordOtpRequest>>(),
+            sp.GetRequiredService<IOptions<JwtSettings>>()));
 
         services.AddScoped<ITicketService, TicketService>();
         services.AddScoped<ISlaPolicyService, SlaPolicyService>();

@@ -21,7 +21,9 @@ public class AuthCookieTests : IClassFixture<TicketApiFactory>
     private async Task<(HttpClient Client, string AccessToken, string SetCookie)> LoginAsync(HttpClient? client = null)
     {
         client ??= _factory.CreateClient();
-        var email = $"cookie-{Guid.NewGuid():N}@ticketdesk.test";
+        // Demo domain in the Development test host → registration is auto-verified (no OTP),
+        // so this cookie-contract test can log in immediately.
+        var email = $"cookie-{Guid.NewGuid():N}@ticketdesk.dev";
         var password = "Passw0rd!x";
 
         var register = await client.PostAsJsonAsync("/api/v1/auth/register",

@@ -1,5 +1,8 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using TicketDeskPro.Application.DTOs.Auth;
 using TicketDeskPro.Application.Interfaces;
 using TicketDeskPro.Application.Options;
@@ -23,6 +26,7 @@ public sealed class AuthTestFactory : IDisposable
     public BcryptPasswordHasher PasswordHasher { get; }
     public FakeRateLimiter RateLimiter { get; } = new();
     public FakeCurrentUser CurrentUser { get; } = new();
+    public FakeEmailService Email { get; } = new();
 
     private readonly string _dbName = $"tests-{Guid.NewGuid()}";
 
@@ -43,25 +47,32 @@ public sealed class AuthTestFactory : IDisposable
 
         Tokens = new TokenService(jwt);
         PasswordHasher = new BcryptPasswordHasher();
+        var configuration = new FakeConfiguration(new Dictionary<string, string?>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Development"
+        });
 
         Auth = new AuthService(
             new EfUserRepository(Db),
             new EfRoleRepository(Db),
             new EfRefreshTokenRepository(Db),
             new EfLoginAttemptRepository(Db),
-            new EfEmailOutboxRepository(Db),
+            new EfEmailVerificationCodeRepository(Db),
             new UnitOfWork(Db),
             PasswordHasher,
             Tokens,
             RateLimiter,
             CurrentUser,
+            Email,
+            configuration,
             new RegisterRequestValidator(),
             new LoginRequestValidator(),
             new UpdateProfileRequestValidator(),
-            new ResetPasswordRequestValidator(),
             new ForgotPasswordRequestValidator(),
-            jwt,
-            "http://localhost:3000");
+            new VerifyOtpRequestValidator(),
+            new ResendOtpRequestValidator(),
+            new ResetPasswordOtpRequestValidator(),
+            jwt);
     }
 
     /// <summary>Seeds the Customer role (as the real seeder does) and returns it.</summary>
@@ -78,7 +89,8 @@ public sealed class AuthTestFactory : IDisposable
         return role;
     }
 
-    public async Task<User> SeedUserAsync(string email = "user@test.dev", string password = "Password1!")
+    /// <summary>Seeds an already-verified active user (so existing login tests keep passing).</summary>
+    public async Task<User> SeedUserAsync(string email = "user@test.dev", string password = "Password1!", bool emailVerified = true)
     {
         var role = await Db.Roles.FirstOrDefaultAsync(r => r.Name == AppRoles.Customer)
                    ?? await SeedCustomerRoleAsync();
@@ -90,7 +102,8 @@ public sealed class AuthTestFactory : IDisposable
             PasswordHash = PasswordHasher.Hash(password),
             FirstName = "Test",
             LastName = "User",
-            IsActive = true
+            IsActive = true,
+            EmailVerified = emailVerified
         };
         user.UserRoles.Add(new UserRole { User = user, Role = role });
         Db.Users.Add(user);
@@ -99,6 +112,41 @@ public sealed class AuthTestFactory : IDisposable
     }
 
     public void Dispose() => Db.Dispose();
+}
+
+public class FakeEmailService : IEmailService
+{
+    private readonly List<(string To, string Code)> _sent = new();
+
+    public Task SendAsync(string toEmail, string subject, string htmlBody, CancellationToken ct = default)
+    {
+        var match = Regex.Match(subject + " " + htmlBody, @"\b(\d{6})\b");
+        _sent.Add((toEmail, match.Success ? match.Groups[1].Value : string.Empty));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>The most recently emailed 6-digit code for an address (test helper).</summary>
+    public string? LastCodeFor(string email) =>
+        _sent.Where(s => s.To == email).Select(s => s.Code).LastOrDefault();
+
+    public int CountFor(string email) => _sent.Count(s => s.To == email);
+}
+
+/// <summary>Minimal IConfiguration for tests (indexer only).</summary>
+public sealed class FakeConfiguration : IConfiguration
+{
+    private readonly Dictionary<string, string?> _values;
+    public FakeConfiguration(Dictionary<string, string?> values) => _values = values;
+
+    public string? this[string key]
+    {
+        get => _values.TryGetValue(key, out var v) ? v : null;
+        set => _values[key] = value;
+    }
+
+    public IEnumerable<IConfigurationSection> GetChildren() => Array.Empty<IConfigurationSection>();
+    public IChangeToken GetReloadToken() => throw new NotSupportedException();
+    public IConfigurationSection GetSection(string key) => throw new NotSupportedException();
 }
 
 public class FakeRateLimiter : ILoginRateLimiter

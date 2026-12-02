@@ -17,6 +17,11 @@ using TicketDeskPro.Infrastructure.Data.Seed;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Expose the host environment name to the Application layer (used to gate the
+// dev-only OTP console log and the demo-user OTP bypass). "HostEnvironment"
+// works in both the real host and WebApplicationFactory.
+builder.Configuration["HostEnvironment"] = builder.Environment.EnvironmentName;
+
 // Structured logging (FRD §10): Serilog with JSON-ish file sink for prod,
 // console for dev; CorrelationId enriched per request by the middleware.
 builder.Host.UseSerilog((context, config) => config

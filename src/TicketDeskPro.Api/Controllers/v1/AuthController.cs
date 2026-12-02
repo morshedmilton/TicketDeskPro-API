@@ -111,11 +111,24 @@ public class AuthController : ControllerBase
         return Ok(ApiResponse<object>.Ok(new { message = "If that email is registered, a reset link has been sent." }));
     }
 
-    /// <summary>Completes password reset with the emailed token.</summary>
-    [HttpPost("reset-password")]
-    public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken ct)
+    /// <summary>Registration step 2: confirm the emailed 6-digit code → activates the account.</summary>
+    [HttpPost("verify-otp")]
+    public async Task<IActionResult> VerifyOtp(VerifyOtpRequest request, CancellationToken ct) =>
+        Ok(ApiResponse<VerifyOtpResponse>.Ok(await _auth.VerifyOtpAsync(request, ct)));
+
+    /// <summary>Re-send a fresh code (rate-limited to 1/minute by the service).</summary>
+    [HttpPost("resend-otp")]
+    public async Task<IActionResult> ResendOtp(ResendOtpRequest request, CancellationToken ct)
     {
-        await _auth.ResetPasswordAsync(request, ct);
+        await _auth.ResendOtpAsync(request, ct);
+        return Ok(ApiResponse<object>.Ok(new { message = "A new code has been sent." }));
+    }
+
+    /// <summary>Password reset with an emailed code (keyed by email — never reveals whether an account exists).</summary>
+    [HttpPost("reset-password-otp")]
+    public async Task<IActionResult> ResetPasswordOtp(ResetPasswordOtpRequest request, CancellationToken ct)
+    {
+        await _auth.ResetPasswordOtpAsync(request, ct);
         return Ok(ApiResponse<object>.Ok(new { message = "Password updated. Please log in." }));
     }
 

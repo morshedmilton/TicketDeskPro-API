@@ -9,6 +9,9 @@ public class User : BaseEntity
     public string? Phone { get; set; }
     public bool IsActive { get; set; } = true;
 
+    /// <summary>Email ownership verified via a one-time code (OTP). Login requires this to be true.</summary>
+    public bool EmailVerified { get; set; }
+
     /// <summary>SHA256 hash of the emailed reset token; raw value never stored (BR-006).</summary>
     public string? PasswordResetTokenHash { get; set; }
     public DateTime? PasswordResetTokenExpiresAt { get; set; }

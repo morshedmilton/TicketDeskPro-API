@@ -6,7 +6,16 @@ public record LoginRequest(string Email, string Password);
 
 public record ForgotPasswordRequest(string Email);
 
-public record ResetPasswordRequest(string Token, string NewPassword);
+/// <summary>Step 2 of registration: confirm the emailed one-time code.</summary>
+public record VerifyOtpRequest(Guid UserId, string Code);
+
+public record VerifyOtpResponse(bool Verified);
+
+/// <summary>Re-send a fresh code (rate-limited to 1/minute).</summary>
+public record ResendOtpRequest(Guid UserId);
+
+/// <summary>Password reset with an emailed code. Keyed by email (no user enumeration).</summary>
+public record ResetPasswordOtpRequest(string Email, string Code, string NewPassword);
 
 public record UpdateProfileRequest(string FirstName, string LastName, string? Phone);
 

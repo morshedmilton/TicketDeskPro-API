@@ -25,6 +25,7 @@ public class AuthServiceTests
         Assert.NotEqual("StrongPass1!", user.PasswordHash);
         Assert.True(f.PasswordHasher.Verify("StrongPass1!", user.PasswordHash));
         Assert.Contains(user.UserRoles, ur => ur.Role.Name == "Customer");
+        Assert.False(user.EmailVerified); // non-demo registration must verify via OTP
     }
 
     [Fact]
@@ -217,23 +218,72 @@ public class AuthServiceTests
             () => f.Auth.RefreshAsync(login.RefreshToken, "1.2.3.4"));
     }
 
-    // ---------- Password reset ----------
+    // ---------- Email OTP verification & password reset ----------
 
     [Fact]
-    public async Task ForgotPassword_writes_outbox_email_and_reset_flow_works_end_to_end()
+    public async Task Register_sends_otp_and_login_is_blocked_until_verified()
+    {
+        using var f = new AuthTestFactory();
+        await f.SeedCustomerRoleAsync();
+        var req = new RegisterRequest("otp@test.dev", "StrongPass1!", "Otp", "User", null);
+
+        var reg = await f.Auth.RegisterAsync(req);
+        var code = f.Email.LastCodeFor("otp@test.dev");
+        Assert.False(string.IsNullOrWhiteSpace(code));
+        Assert.Equal(6, code!.Length);
+
+        var ex = await Assert.ThrowsAsync<ForbiddenException>(
+            () => f.Auth.LoginAsync(new LoginRequest("otp@test.dev", "StrongPass1!"), "1.2.3.4"));
+        Assert.Equal("AUTH_006", ex.Code);
+
+        var verified = await f.Auth.VerifyOtpAsync(new VerifyOtpRequest(reg.UserId, code!));
+        Assert.True(verified.Verified);
+
+        var login = await f.Auth.LoginAsync(new LoginRequest("otp@test.dev", "StrongPass1!"), "1.2.3.4");
+        Assert.NotNull(login.AccessToken);
+    }
+
+    [Fact]
+    public async Task VerifyOtp_wrong_code_increments_attempts_and_fails()
+    {
+        using var f = new AuthTestFactory();
+        await f.SeedCustomerRoleAsync();
+        var reg = await f.Auth.RegisterAsync(new RegisterRequest("otp2@test.dev", "StrongPass1!", "O", "U", null));
+        var real = f.Email.LastCodeFor("otp2@test.dev")!;
+        var wrong = real == "000000" ? "111111" : "000000";
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(
+            () => f.Auth.VerifyOtpAsync(new VerifyOtpRequest(reg.UserId, wrong)));
+        Assert.Contains(ex.Failures, x => x.Field == "code");
+        var stored = await f.Db.EmailVerificationCodes.FirstAsync(c => c.UserId == reg.UserId);
+        Assert.Equal(1, stored.Attempts);
+    }
+
+    [Fact]
+    public async Task Resend_within_cooldown_is_rate_limited()
+    {
+        using var f = new AuthTestFactory();
+        await f.SeedCustomerRoleAsync();
+        var reg = await f.Auth.RegisterAsync(new RegisterRequest("resend@test.dev", "StrongPass1!", "R", "U", null));
+
+        var ex = await Assert.ThrowsAsync<RateLimitedException>(
+            () => f.Auth.ResendOtpAsync(new ResendOtpRequest(reg.UserId)));
+        Assert.Equal("RAT_001", ex.Code);
+    }
+
+    [Fact]
+    public async Task ForgotPassword_issues_otp_and_reset_password_otp_works_end_to_end()
     {
         using var f = new AuthTestFactory();
         await f.SeedUserAsync();
         var login = await f.Auth.LoginAsync(new LoginRequest("user@test.dev", "Password1!"), "1.2.3.4");
 
         await f.Auth.ForgotPasswordAsync(new ForgotPasswordRequest("user@test.dev"));
+        var code = f.Email.LastCodeFor("user@test.dev");
+        Assert.False(string.IsNullOrWhiteSpace(code));
 
-        var outboxEmail = await f.Db.EmailOutbox.SingleAsync(o => o.ToEmail == "user@test.dev");
-        var rawToken = outboxEmail.Body.Split("token=")[1];
+        await f.Auth.ResetPasswordOtpAsync(new ResetPasswordOtpRequest("user@test.dev", code!, "BrandNew1!"));
 
-        await f.Auth.ResetPasswordAsync(new ResetPasswordRequest(rawToken, "BrandNew1!"));
-
-        // Old password no longer works; new one does.
         await Assert.ThrowsAsync<UnauthorizedException>(
             () => f.Auth.LoginAsync(new LoginRequest("user@test.dev", "Password1!"), "1.2.3.4"));
         var relogin = await f.Auth.LoginAsync(new LoginRequest("user@test.dev", "BrandNew1!"), "1.2.3.4");
@@ -245,33 +295,44 @@ public class AuthServiceTests
     }
 
     [Fact]
-    public async Task Reset_with_wrong_or_expired_token_fails()
+    public async Task Reset_with_wrong_or_expired_code_fails()
     {
         using var f = new AuthTestFactory();
         await f.SeedUserAsync();
         await f.Auth.ForgotPasswordAsync(new ForgotPasswordRequest("user@test.dev"));
-        var outboxEmail = await f.Db.EmailOutbox.SingleAsync(o => o.ToEmail == "user@test.dev");
-        var rawToken = outboxEmail.Body.Split("token=")[1];
+        var code = f.Email.LastCodeFor("user@test.dev")!;
 
-        // Wrong token
-        await Assert.ThrowsAsync<ValidationException>(() =>
-            f.Auth.ResetPasswordAsync(new ResetPasswordRequest("deadbeef", "BrandNew1!")));
+        await Assert.ThrowsAsync<ValidationException>(
+            () => f.Auth.ResetPasswordOtpAsync(new ResetPasswordOtpRequest("user@test.dev", "999999", "BrandNew1!")));
 
-        // Expired token
-        var user = await f.Db.Users.SingleAsync();
-        user.PasswordResetTokenExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        var stored = await f.Db.EmailVerificationCodes.FirstAsync();
+        stored.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
         await f.Db.SaveChangesAsync();
-        await Assert.ThrowsAsync<ValidationException>(() =>
-            f.Auth.ResetPasswordAsync(new ResetPasswordRequest(rawToken, "BrandNew1!")));
+        await Assert.ThrowsAsync<ValidationException>(
+            () => f.Auth.ResetPasswordOtpAsync(new ResetPasswordOtpRequest("user@test.dev", code, "BrandNew1!")));
     }
 
     [Fact]
-    public async Task ForgotPassword_for_unknown_email_writes_nothing_and_does_not_throw()
+    public async Task ForgotPassword_for_unknown_email_issues_nothing_and_does_not_throw()
     {
         using var f = new AuthTestFactory();
 
         await f.Auth.ForgotPasswordAsync(new ForgotPasswordRequest("nobody@test.dev"));
 
-        Assert.Equal(0, await f.Db.EmailOutbox.CountAsync());
+        Assert.Equal(0, await f.Db.EmailVerificationCodes.CountAsync());
+        Assert.Equal(0, f.Email.CountFor("nobody@test.dev"));
+    }
+
+    [Fact]
+    public async Task Demo_domain_users_bypass_verification_and_login_immediately()
+    {
+        using var f = new AuthTestFactory(); // Development env → demo bypass active
+        await f.SeedCustomerRoleAsync();
+
+        await f.Auth.RegisterAsync(new RegisterRequest("demo-agent@ticketdesk.dev", "StrongPass1!", "D", "A", null));
+
+        Assert.Null(f.Email.LastCodeFor("demo-agent@ticketdesk.dev")); // no OTP sent
+        var login = await f.Auth.LoginAsync(new LoginRequest("demo-agent@ticketdesk.dev", "StrongPass1!"), "1.2.3.4");
+        Assert.NotNull(login.AccessToken);
     }
 }
