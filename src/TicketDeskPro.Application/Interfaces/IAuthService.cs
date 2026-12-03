@@ -12,6 +12,7 @@ public interface IAuthService
     Task<VerifyOtpResponse> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken ct = default);
     Task ResendOtpAsync(ResendOtpRequest request, CancellationToken ct = default);
     Task ResetPasswordOtpAsync(ResetPasswordOtpRequest request, CancellationToken ct = default);
+    Task<VerifyOtpResponse> VerifyResetOtpAsync(VerifyResetOtpRequest request, CancellationToken ct = default);
     Task<UserProfileResponse> GetMeAsync(CancellationToken ct = default);
     Task<UserProfileResponse> UpdateMeAsync(UpdateProfileRequest request, CancellationToken ct = default);
 }

@@ -43,6 +43,7 @@ public class AuthService : IAuthService
     private readonly IValidator<VerifyOtpRequest> _verifyOtpValidator;
     private readonly IValidator<ResendOtpRequest> _resendOtpValidator;
     private readonly IValidator<ResetPasswordOtpRequest> _resetPasswordOtpValidator;
+    private readonly IValidator<VerifyResetOtpRequest> _verifyResetOtpValidator;
     private readonly JwtSettings _jwt;
 
     public AuthService(
@@ -65,6 +66,7 @@ public class AuthService : IAuthService
         IValidator<VerifyOtpRequest> verifyOtpValidator,
         IValidator<ResendOtpRequest> resendOtpValidator,
         IValidator<ResetPasswordOtpRequest> resetPasswordOtpValidator,
+        IValidator<VerifyResetOtpRequest> verifyResetOtpValidator,
         IOptions<JwtSettings> jwt)
     {
         _users = users;
@@ -91,6 +93,7 @@ public class AuthService : IAuthService
         _verifyOtpValidator = verifyOtpValidator;
         _resendOtpValidator = resendOtpValidator;
         _resetPasswordOtpValidator = resetPasswordOtpValidator;
+        _verifyResetOtpValidator = verifyResetOtpValidator;
         _jwt = jwt.Value;
         _dummyPasswordHash = passwordHasher.Hash(Guid.NewGuid().ToString());
     }
@@ -325,6 +328,23 @@ public class AuthService : IAuthService
         await _unitOfWork.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Pre-check a password-reset code so the UI can show the error at "Continue" and only
+    /// advance when it is correct — without consuming the code (the real reset does that).
+    /// </summary>
+    public async Task<VerifyOtpResponse> VerifyResetOtpAsync(VerifyResetOtpRequest request, CancellationToken ct = default)
+    {
+        await _verifyResetOtpValidator.EnsureValidAsync(request, ct);
+
+        var email = NormalizeEmail(request.Email);
+        var user = await _users.GetByEmailWithRolesAsync(email, ct);
+        if (user is null || user.IsDeleted)
+            throw InvalidCode();
+
+        await ValidateCodeAsync(user, request.Code, ct, consume: false);
+        return new VerifyOtpResponse(true);
+    }
+
     public async Task<UserProfileResponse> GetMeAsync(CancellationToken ct = default)
     {
         var user = await LoadCurrentUserAsync(ct);
@@ -349,7 +369,7 @@ public class AuthService : IAuthService
     private bool IsDemoBypass(string normalizedEmail) =>
         _seedDemoUsers && normalizedEmail.EndsWith("@ticketdesk.dev", StringComparison.OrdinalIgnoreCase);
 
-    private async Task<EmailVerificationCode> ValidateCodeAsync(User user, string rawCode, CancellationToken ct)
+    private async Task<EmailVerificationCode> ValidateCodeAsync(User user, string rawCode, CancellationToken ct, bool consume = true)
     {
         var now = DateTime.UtcNow;
         var record = await _otpCodes.GetLatestActiveAsync(user.Id, now, ct);
@@ -366,7 +386,10 @@ public class AuthService : IAuthService
             throw InvalidCode();
         }
 
-        record.VerifiedAt = now;
+        // A pre-check (verify-reset-otp) validates without consuming the code; the actual
+        // reset later re-validates and consumes it.
+        if (consume)
+            record.VerifiedAt = now;
         return record;
     }
 

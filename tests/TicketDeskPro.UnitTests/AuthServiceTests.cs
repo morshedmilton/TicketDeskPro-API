@@ -335,4 +335,27 @@ public class AuthServiceTests
         var login = await f.Auth.LoginAsync(new LoginRequest("demo-agent@ticketdesk.dev", "StrongPass1!"), "1.2.3.4");
         Assert.NotNull(login.AccessToken);
     }
+
+    [Fact]
+    public async Task VerifyResetOtp_rejects_wrong_code_and_correct_code_does_not_consume()
+    {
+        using var f = new AuthTestFactory();
+        await f.SeedUserAsync();
+        await f.Auth.ForgotPasswordAsync(new ForgotPasswordRequest("user@test.dev"));
+        var code = f.Email.LastCodeFor("user@test.dev")!;
+        var wrong = code == "000000" ? "111111" : "000000";
+
+        // Wrong code is rejected at the pre-check step (this is what the UI's "Continue" calls).
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            f.Auth.VerifyResetOtpAsync(new VerifyResetOtpRequest("user@test.dev", wrong)));
+
+        // Correct pre-check succeeds and does NOT consume the code.
+        var ok = await f.Auth.VerifyResetOtpAsync(new VerifyResetOtpRequest("user@test.dev", code));
+        Assert.True(ok.Verified);
+
+        // The real reset still works with the SAME code (proves the pre-check was non-consuming).
+        await f.Auth.ResetPasswordOtpAsync(new ResetPasswordOtpRequest("user@test.dev", code, "BrandNew1!"));
+        var relogin = await f.Auth.LoginAsync(new LoginRequest("user@test.dev", "BrandNew1!"), "1.2.3.4");
+        Assert.NotNull(relogin.AccessToken);
+    }
 }

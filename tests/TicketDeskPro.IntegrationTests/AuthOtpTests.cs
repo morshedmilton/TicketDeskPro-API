@@ -67,6 +67,14 @@ public class AuthOtpTests : IClassFixture<TicketApiFactory>
         var code = _factory.EmailCapture.LastCodeFor(email);
         Assert.False(string.IsNullOrWhiteSpace(code));
 
+        // Wrong code must be rejected by the pre-check (the UI "Continue"), NOT only at final submit.
+        var wrong = code == "000000" ? "111111" : "000000";
+        var wrongCheck = await client.PostAsJsonAsync("/api/v1/auth/verify-reset-otp", new { email, code = wrong });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongCheck.StatusCode);
+
+        var okCheck = await client.PostAsJsonAsync("/api/v1/auth/verify-reset-otp", new { email, code });
+        Assert.Equal(HttpStatusCode.OK, okCheck.StatusCode);
+
         var reset = await client.PostAsJsonAsync("/api/v1/auth/reset-password-otp",
             new { email, code, newPassword });
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);

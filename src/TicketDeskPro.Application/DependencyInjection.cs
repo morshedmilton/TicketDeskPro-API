@@ -37,6 +37,7 @@ public static class DependencyInjection
             sp.GetRequiredService<IValidator<VerifyOtpRequest>>(),
             sp.GetRequiredService<IValidator<ResendOtpRequest>>(),
             sp.GetRequiredService<IValidator<ResetPasswordOtpRequest>>(),
+            sp.GetRequiredService<IValidator<VerifyResetOtpRequest>>(),
             sp.GetRequiredService<IOptions<JwtSettings>>()));
 
         services.AddScoped<ITicketService, TicketService>();

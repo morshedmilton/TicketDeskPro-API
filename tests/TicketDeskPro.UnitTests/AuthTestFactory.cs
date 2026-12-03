@@ -72,6 +72,7 @@ public sealed class AuthTestFactory : IDisposable
             new VerifyOtpRequestValidator(),
             new ResendOtpRequestValidator(),
             new ResetPasswordOtpRequestValidator(),
+            new VerifyResetOtpRequestValidator(),
             jwt);
     }
 

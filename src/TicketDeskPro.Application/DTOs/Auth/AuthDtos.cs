@@ -17,6 +17,9 @@ public record ResendOtpRequest(Guid UserId);
 /// <summary>Password reset with an emailed code. Keyed by email (no user enumeration).</summary>
 public record ResetPasswordOtpRequest(string Email, string Code, string NewPassword);
 
+/// <summary>Pre-check a reset code (from the "Continue" button) without consuming it.</summary>
+public record VerifyResetOtpRequest(string Email, string Code);
+
 public record UpdateProfileRequest(string FirstName, string LastName, string? Phone);
 
 public record AuthUserDto(Guid Id, string Email, string FirstName, string LastName, IReadOnlyList<string> Roles);

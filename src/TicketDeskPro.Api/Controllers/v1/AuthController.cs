@@ -132,6 +132,11 @@ public class AuthController : ControllerBase
         return Ok(ApiResponse<object>.Ok(new { message = "Password updated. Please log in." }));
     }
 
+    /// <summary>Pre-check a reset code (the UI's "Continue") without consuming it — 200 only when correct.</summary>
+    [HttpPost("verify-reset-otp")]
+    public async Task<IActionResult> VerifyResetOtp(VerifyResetOtpRequest request, CancellationToken ct) =>
+        Ok(ApiResponse<VerifyOtpResponse>.Ok(await _auth.VerifyResetOtpAsync(request, ct)));
+
     /// <summary>Current user profile: roles + permissions (US-1.06).</summary>
     [Authorize]
     [HttpGet("me")]

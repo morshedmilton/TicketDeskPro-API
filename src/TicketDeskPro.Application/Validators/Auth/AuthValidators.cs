@@ -71,6 +71,15 @@ public class ResetPasswordOtpRequestValidator : AbstractValidator<ResetPasswordO
     }
 }
 
+public class VerifyResetOtpRequestValidator : AbstractValidator<VerifyResetOtpRequest>
+{
+    public VerifyResetOtpRequestValidator()
+    {
+        RuleFor(x => x.Email).NotEmpty().EmailAddress();
+        RuleFor(x => x.Code).NotEmpty().Matches("^\\d{6}$").WithMessage("Enter the 6-digit code.");
+    }
+}
+
 public class UpdateProfileRequestValidator : AbstractValidator<UpdateProfileRequest>
 {
     public UpdateProfileRequestValidator()
